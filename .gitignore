@@ -42,9 +42,8 @@ instance/
 /Backend/app/static/uploads/seed/refs/
 /Backend/app/static/uploads/participant/
 /Backend/app/static/uploads/tickets/
-ondeen/app/utils/fcmfiles/
-ondeen/app/static/uploads/
-ondeen/app/utils/temp/
+/Backend/app/utils/fcmfiles/
+/Backend/app/utils/temp/
 
 # JavaScript / React Native
 coverage/
