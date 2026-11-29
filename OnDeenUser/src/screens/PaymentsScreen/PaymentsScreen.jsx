@@ -151,7 +151,7 @@ const PaymentScreen = ({ route }) => {
     try {
       if (Platform.OS === 'android') {
         const isSupported = await isPlatformPaySupported({
-          googlePay: { testEnv: true } // Set to false for production
+          googlePay: { testEnv: !ITS_LIVE } // Set to false for production
         });
         setGooglePaySupported(isSupported);
       } else if (Platform.OS === 'ios') {
