@@ -68,7 +68,8 @@ export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, show
 
         // Get tokens
         const tokens = await GoogleSignin.getTokens().catch(() => ({}));
-        const accessToken = tokens?.idToken || tokens?.accessToken || googleUser?.id;
+        // The backend only trusts a Google ID token.
+        const accessToken = tokens?.idToken || userInfo?.data?.idToken || userInfo?.idToken;
 
         if (!accessToken) {
             showToast('Failed to get authentication token from Google');
@@ -77,13 +78,7 @@ export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, show
 
         // Prepare data for backend
         const data = {
-            provider: "google2",
-            sub: googleUser?.id,
-            email: googleUser?.email,
-            first_name: googleUser?.givenName,
-            last_name: googleUser?.familyName,
-            name: googleUser?.name,
-            profile_image: googleUser?.photo,
+            provider: "google",
             access_token: accessToken,
         };
 

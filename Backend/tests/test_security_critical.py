@@ -4,7 +4,9 @@ import base64
 import json
 import os
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 os.environ["ONDEEN_LOCAL"] = "1"
 os.environ["ENABLE_SCHEDULER"] = "false"
@@ -13,12 +15,18 @@ os.environ["RATELIMIT_STORAGE_URI"] = "memory://"
 os.environ.setdefault("SECRET_KEY", "local-test-secret")
 os.environ.setdefault("JWT_SECRET_KEY", "local-test-jwt-secret")
 
+import jwt  # noqa: E402
+from cryptography.hazmat.backends import default_backend  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from jwt.algorithms import RSAAlgorithm  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import on_deen  # noqa: E402
 from app import db  # noqa: E402
 from app.models.users import Users  # noqa: E402
 from app.repositories.user import user as user_repo  # noqa: E402
+from app.services.customer.customer import CustomerService  # noqa: E402
+from app.services.organizer.organizer import OrganizerService  # noqa: E402
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
@@ -183,6 +191,149 @@ class SecurityCriticalTests(unittest.TestCase):
 
         source = (Path(__file__).resolve().parents[1] / "app" / "utils" / "crypto_utils.py").read_text()
         self.assertNotIn("hf2vagdZ", source)
+
+
+class GoogleLoginTests(unittest.TestCase):
+    """Google identity must come from a verified token, never the request body."""
+
+    ROUTES = ("/customer_app/users/register_social", "/organizer_app/login/register_social")
+    VERIFY = "app.services.customer.social.id_token.verify_oauth2_token"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = on_deen()
+        cls.client = cls.app.test_client()
+        with cls.app.app_context():
+            db.create_all()
+            for user_id, role in ((92002, 2), (92003, 3)):
+                SecurityCriticalTests._make_user(user_id, role_type=role, email=f"google-{role}@local.test")
+
+    def setUp(self):
+        patcher = patch.dict(os.environ, {"GOOGLE_OAUTH_CLIENT_IDS": "web-client"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _identity(role, **changes):
+        return {
+            "aud": "web-client", "sub": f"google-sub-{role}", "email": f"google-{role}@local.test",
+            "email_verified": True, "given_name": "Verified", **changes,
+        }
+
+    def _post(self, path, body):
+        with self.app.app_context():
+            headers = {"auth-token": self.client.get("/generate_token").get_json()["access_token"]}
+        return self.client.post(path, json=body, headers=headers).get_json()
+
+    def _assert_rejected(self, payload):
+        self.assertIsNot(payload["status"], True)
+        self.assertNotIn("access_token", json.dumps(payload))
+
+    def test_claimed_email_without_a_token_is_rejected(self):
+        for path, role in zip(self.ROUTES, (2, 3)):
+            for provider in ("google", "google2"):
+                for extra in ({}, {"access_token": "google-sub"}, {"access_token": "a.b.c"}):
+                    self._assert_rejected(self._post(path, {
+                        "provider": provider, "sub": "attacker", "email": f"google-{role}@local.test", **extra,
+                    }))
+
+    def test_wrong_audience_and_unverified_email_are_rejected(self):
+        for path, role in zip(self.ROUTES, (2, 3)):
+            for changes in ({"aud": "other-app"}, {"email_verified": False}):
+                with patch(self.VERIFY, return_value=self._identity(role, **changes)):
+                    self._assert_rejected(self._post(path, {"provider": "google", "access_token": "t"}))
+
+    def test_verified_token_signs_in_and_ignores_the_claimed_email(self):
+        for path, role in zip(self.ROUTES, (2, 3)):
+            for provider in ("google", "google2"):
+                with patch(self.VERIFY, return_value=self._identity(role)):
+                    payload = self._post(path, {
+                        "provider": provider, "access_token": "t", "sub": "attacker", "email": "victim@local.test",
+                    })
+                self.assertTrue(payload["status"], payload)
+                self.assertTrue(payload["response"]["is_register"])
+                self.assertIn("access_token", payload["response"])
+
+    def test_registration_cannot_link_a_claimed_google_id(self):
+        for service, body in (
+            (CustomerService, {"provider": "google", "social_id": "victim-sub"}),
+            (OrganizerService, {"provider": "google", "social_id": "victim-sub"}),
+        ):
+            with self.app.test_request_context(json=body), patch(
+                "app.repositories.user.user.add_user_by_social_id"
+            ) as link:
+                result = service.register(body, None)
+                self.assertIn("Google ID token is required", str(result))
+                link.assert_not_called()
+
+
+class AppleLoginTests(unittest.TestCase):
+    """Apple identity must come from a token signed by Apple for this app."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = on_deen()
+        cls.client = cls.app.test_client()
+        cls.key = rsa.generate_private_key(65537, 2048, default_backend())
+        cls.other_key = rsa.generate_private_key(65537, 2048, default_backend())
+        public = json.loads(RSAAlgorithm.to_jwk(cls.key.public_key()))
+        cls.apple_keys = {"keys": [{**public, "kid": "apple-key", "alg": "RS256", "use": "sig"}]}
+        with cls.app.app_context():
+            db.create_all()
+            SecurityCriticalTests._make_user(93002, role_type=2, email="apple-2@local.test")
+            user_repo.add_user_by_social_id("apple-sub", "linked", "apple", 93002)
+
+    def setUp(self):
+        for patcher in (
+            patch.dict(os.environ, {"APPLE_CLIENT_ID": "com.ondeen.user"}),
+            patch("app.services.customer.social.requests.get"),
+        ):
+            mocked = patcher.start()
+            self.addCleanup(patcher.stop)
+        mocked.return_value.json.return_value = self.apple_keys
+
+    def _token(self, key=None, **changes):
+        claims = {
+            "iss": "https://appleid.apple.com", "aud": "com.ondeen.user",
+            "sub": "apple-sub", "exp": int(time.time()) + 600, **changes,
+        }
+        return jwt.encode(claims, key or self.key, algorithm="RS256", headers={"kid": "apple-key"})
+
+    def _login(self, token):
+        return self.client.post(
+            "/customer_app/users/register_social", json={"provider": "apple", "access_token": token}
+        ).get_json()
+
+    def test_valid_apple_token_signs_in(self):
+        payload = self._login(self._token())
+        self.assertTrue(payload["status"], payload)
+        self.assertIn("access_token", payload["response"])
+
+    def test_forged_apple_tokens_are_rejected(self):
+        unsigned = jwt.encode({"sub": "apple-sub"}, None, algorithm="none", headers={"kid": "apple-key"})
+        for token in (
+            None, "apple-sub", "a.b.c", unsigned,
+            self._token(key=self.other_key),
+            self._token(aud="com.other.app"),
+            self._token(iss="https://evil.example"),
+            self._token(exp=int(time.time()) - 10),
+        ):
+            payload = self._login(token)
+            self.assertIs(payload["status"], False, token)
+            self.assertNotIn("access_token", json.dumps(payload))
+
+    def test_apple_login_is_refused_until_the_client_id_is_configured(self):
+        with patch.dict(os.environ, {"APPLE_CLIENT_ID": ""}):
+            self.assertIs(self._login(self._token())["status"], False)
+
+    def test_registration_cannot_link_a_claimed_apple_id(self):
+        body = {"provider": "apple", "social_id": "victim-sub", "access_token": self._token(key=self.other_key)}
+        with self.app.test_request_context(json=body), patch(
+            "app.repositories.user.user.add_user_by_social_id"
+        ) as link:
+            result = CustomerService.register(body, None)
+            self.assertIn("Invalid Apple ID token", str(result))
+            link.assert_not_called()
 
 
 class CorsOriginsTests(unittest.TestCase):

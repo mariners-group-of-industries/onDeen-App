@@ -3,6 +3,7 @@ from app.repositories.organizer import OrganizerRepository
 from app.repositories.event import EventRepo
 from app.repositories.buddy import BuddyRepository
 from app.utils.notification import send_sms,send_email
+from app.services.customer.social import SocialService
 from app.repositories.category import CategoryRepository
 from app.repositories.subcategory import SubCategoryRepository
 from app import db
@@ -195,6 +196,12 @@ class OrganizerService:
         country_code = request_data.get('country_code')
         mobile_number = request_data.get('mobile_number')
         
+        # Never link a Google account from an ID the client merely claims.
+        google_identity = None
+        google_token = request_data.get('social_access_token') or request_data.get('access_token')
+        if request_data.get('social_id') or request_data.get('sub'):
+            google_identity = SocialService.verify_google_token(google_token)
+
         # Check if user already exists
         OrganizerService.check_exists(
             email_id, user.email_check, 'Email ID already exists', OrganizerService.role_type)
@@ -343,14 +350,8 @@ class OrganizerService:
                             OrganizerRepository.add_organizer_subcategory(
                                 organizer_subcategory_data)
 
-        social_id = request_data.get('social_id') or request_data.get('sub')
-        if social_id:
-            user.add_user_by_social_id(
-                social_id,
-                request_data.get('social_access_token') or request_data.get('access_token') or social_id,
-                request_data.get('provider') or 'google',
-                user_obj.id,
-            )
+        if google_identity:
+            user.add_user_by_social_id(google_identity['sub'], google_token, 'google', user_obj.id)
         
 
         # Every newly submitted organisation is reviewable.  Seeded/demo
@@ -420,13 +421,11 @@ class OrganizerService:
         if provider not in ['google', 'google2']:
             raise ServiceError('Unsupported social provider')
 
-        social_id = request_data.get('sub') or request_data.get('social_id') or request_data.get('id')
-        email_id = request_data.get('email') or request_data.get('email_id')
-
-        if not social_id:
-            raise ServiceError('Google account id is required')
-        if not email_id:
-            raise ServiceError('Google email is required')
+        # Identity comes only from the verified token, never from the request body.
+        google_token = request_data.get('social_access_token') or request_data.get('access_token')
+        id_info = SocialService.verify_google_token(google_token)
+        social_id = id_info['sub']
+        email_id = id_info['email']
 
         social_data = user.check_social_id(social_id, 'google', OrganizerService.role_type)
         if social_data:
@@ -441,13 +440,13 @@ class OrganizerService:
             if not social_data or social_data.user_id != organizer_user.id:
                 user.add_user_by_social_id(
                     social_id,
-                    request_data.get('social_access_token') or request_data.get('access_token') or social_id,
+                    google_token,
                     'google',
                     organizer_user.id,
                 )
             return OrganizerService.social_response(organizer_user)
 
-        name = request_data.get('name') or ''
+        name = id_info.get('name') or ''
         name_parts = name.split(' ', 1)
         return {
             'is_register': False,
@@ -455,10 +454,10 @@ class OrganizerService:
             'sub': social_id,
             'email_id': email_id,
             'email': email_id,
-            'first_name': request_data.get('first_name') or request_data.get('given_name') or (name_parts[0] if name_parts else ''),
-            'last_name': request_data.get('last_name') or request_data.get('family_name') or (name_parts[1] if len(name_parts) > 1 else ''),
+            'first_name': id_info.get('given_name') or (name_parts[0] if name_parts else ''),
+            'last_name': id_info.get('family_name') or (name_parts[1] if len(name_parts) > 1 else ''),
             'name': name,
-            'profile_image': request_data.get('profile_image') or request_data.get('picture'),
+            'profile_image': id_info.get('picture'),
             'provider': 'google',
         }
 

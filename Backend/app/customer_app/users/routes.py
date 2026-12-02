@@ -249,12 +249,11 @@ def register_social():
     provider = request_data.get('provider')
     if provider == 'facebook':
         response_data = SocialService.facebook_user_profile(request_data['access_token'],provider)
-    elif provider == 'google':
-        response_data = SocialService.google_user_profile(request_data['access_token'],provider)
-    elif provider == 'google2':
-        response_data = SocialService.google_user_profile2(request_data,'google')
+    elif provider in ('google', 'google2'):
+        # 'google2' is sent by older app builds; both must prove identity with a Google ID token.
+        response_data = SocialService.google_user_profile(request_data.get('access_token'), 'google')
     elif provider == 'apple':
-        response_data = SocialService.apple_user_profile(request_data['access_token'],provider)
+        response_data = SocialService.apple_user_profile(request_data.get('access_token'), provider)
 
     return response_data
 

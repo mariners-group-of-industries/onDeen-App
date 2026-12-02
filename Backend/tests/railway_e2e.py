@@ -288,32 +288,12 @@ def main():
             "provider": "google2",
             "sub": "railway-e2e-organizer-google",
             "email": "org@gmail.com",
-            "name": "Railway Organizer",
-            "profile_image": "https://ondeen-app-production.up.railway.app/uploads/seed/org-profile.jpg",
         },
         auth_token=auth_token,
-        label="organizer Google existing",
+        label="organizer Google without a token",
     )
-    assert_success(org_google, "organizer Google existing")
-    if not org_google.get("response", {}).get("access_token"):
-        raise AssertionError(f"organizer Google existing missing access_token: {org_google}")
-
-    org_google_new = request_json(
-        "POST",
-        "/organizer_app/login/register_social",
-        {
-            "provider": "google2",
-            "sub": "railway-e2e-new-organizer-google",
-            "email": "new-google-organizer@example.com",
-            "name": "New Google Organizer",
-            "profile_image": "https://example.com/google-organizer.png",
-        },
-        auth_token=auth_token,
-        label="organizer Google new",
-    )
-    assert_success(org_google_new, "organizer Google new")
-    if org_google_new.get("response", {}).get("is_register") is not False:
-        raise AssertionError(f"organizer Google new should require registration: {org_google_new}")
+    if org_google.get("status") is True or "access_token" in json.dumps(org_google):
+        raise AssertionError("organizer Google login must require a verified Google token")
 
     org_login = request_json(
         "POST",
