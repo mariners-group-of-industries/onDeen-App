@@ -7,6 +7,7 @@ from app.utils.validators import password_strength_errors
 from app.utils.auth_decorators import get_request_token_claims, is_recent_otp_session
 from app.utils.response_decorators import handle_service_errors
 from app.utils.notification import send_sms,send_email
+from app.services.customer.social import SocialService
 import os
 from app.utils.load_notification_template import load_email_template
 
@@ -78,6 +79,17 @@ class CustomerService:
     @staticmethod
     @handle_service_errors
     def register(request_data, session_id):
+        # Never link a Google or Apple account from an ID the client merely claims.
+        provider = str(request_data.get('provider') or '').strip().lower()
+        if provider in ('google', 'google2'):
+            id_info = SocialService.verify_google_token(request_data.get('access_token'))
+            request_data['provider'] = 'google'
+            request_data['social_id'] = id_info['sub']
+        elif provider == 'apple':
+            id_info = SocialService.verify_apple_id_token(request_data.get('access_token'))
+            request_data['provider'] = 'apple'
+            request_data['social_id'] = id_info['sub']
+
         # Step 1: Validate email if provided
         if 'email_id' in request_data and request_data['email_id']:
             CustomerService._validate_email(request_data)

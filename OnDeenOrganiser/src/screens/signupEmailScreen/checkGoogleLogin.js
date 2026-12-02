@@ -97,15 +97,16 @@ export const handleGoogleLogin = async ({
     }
 
     const tokens = await GoogleSignin.getTokens().catch(() => ({}));
+    // The backend only trusts a Google ID token.
+    const idToken =
+      tokens?.idToken || userInfo?.data?.idToken || userInfo?.idToken;
+    if (!idToken) {
+      showToast?.('Failed to get authentication token from Google');
+      return;
+    }
     const payload = {
-      provider: 'google2',
-      sub: googleUser.id,
-      email: googleUser.email,
-      first_name: googleUser.givenName,
-      last_name: googleUser.familyName,
-      name: googleUser.name,
-      profile_image: googleUser.photo,
-      access_token: tokens?.idToken || tokens?.accessToken || googleUser.id,
+      provider: 'google',
+      access_token: idToken,
     };
 
     const response = await organizerRegisterSocialAPI({
@@ -130,10 +131,10 @@ export const handleGoogleLogin = async ({
 
     const socialUser = response?.response || payload;
     navigation.navigate('CreateAccount', {
-      email_id: socialUser.email_id || socialUser.email || googleUser.email,
+      email_id: socialUser.email_id || googleUser.email,
       userData: googleUser,
       IsGoogleLogin: true,
-      social_id: socialUser.social_id || socialUser.sub || googleUser.id,
+      social_id: socialUser.social_id || googleUser.id,
       social_access_token: payload.access_token,
       provider: 'google',
     });

@@ -23,6 +23,8 @@ describe('organiser authentication options', () => {
 
     expect(constant).toContain("GOOGLESIGNINWEBCLIENTID = ''");
     expect(google).toContain("code = 'NOT_CONFIGURED'");
+    expect(google).not.toContain('google2');
+    expect(google).toContain('userInfo?.data?.idToken');
     expect(google).not.toContain('GoogleSignin.configure({});');
   });
 

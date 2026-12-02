@@ -29,6 +29,8 @@ describe('user authentication options', () => {
     const mobileSignup = read('src/screens/SignupScreen/SignupMobileScreen.jsx');
     const emailSignup = read('src/screens/SignupScreen/SignupEmailScreen.jsx');
     expect(google).toContain("code = 'NOT_CONFIGURED'");
+    expect(google).not.toContain('google2');
+    expect(google).toContain('userInfo?.data?.idToken');
     expect(google).toContain('Google sign-in could not start. Please use another option.');
     expect(mobileSignup).not.toContain('Continue with Google');
     expect(emailSignup).not.toContain('Continue with Google');

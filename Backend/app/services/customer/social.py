@@ -1,4 +1,5 @@
 import requests
+from google.auth.exceptions import GoogleAuthError
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from app.utils.custom_exception import ServiceError
@@ -7,8 +8,6 @@ from app.repositories.membership import MembershipRepository
 from jwt.algorithms import RSAAlgorithm
 import jwt
 import os
-import base64
-import json
 
 
 
@@ -34,6 +33,8 @@ class SocialService:
 
         if not client_ids:
             raise ServiceError('Google OAuth client IDs are not configured')
+        if not id_token_str or not isinstance(id_token_str, str):
+            raise ServiceError('Google ID token is required')
         
         try:
             # Verify the token
@@ -42,10 +43,14 @@ class SocialService:
             # Check if the audience matches either Android or iOS CLIENT_ID
             if id_info['aud'] not in client_ids:
                 raise ServiceError(f"Token has wrong audience: {id_info['aud']}")
+
+            # Accounts are matched by email, so an unverified one proves nothing.
+            if id_info.get('email_verified') is not True or not id_info.get('email'):
+                raise ServiceError('Google email is not verified')
             
             return id_info
         
-        except ValueError as e:
+        except (ValueError, GoogleAuthError) as e:
             raise ServiceError(f'Invalid token {e}')
     
     @staticmethod
@@ -104,24 +109,6 @@ class SocialService:
     
     
     
-    @staticmethod
-    def google_user_profile2(id_info, provider):
-        """
-        Verify and decode the user's ID token to fetch the profile data from Google.
-        :param id_token_str: str - The ID token received from Google login
-        :param provider: str - The provider name (e.g., 'google')
-        :return: dict - User profile information from Google
-        :raises: ServiceError - if the token verification fails
-        """
-        if id_info.get('sub'):
-            if not id_info.get('access_token'):
-                id_info['access_token']=id_info.get('sub')
-            return SocialService.extract_user_data(id_info, provider, id_info.get('access_token'))
-        
-        raise ServiceError("sub required")
-    
-    
-    
     FacebookFIELDS = 'id,first_name,last_name,email,picture'
 
     @staticmethod
@@ -164,8 +151,15 @@ class SocialService:
         :param kid: str - The key ID to select the correct public key
         :return: public_key
         """
-        apple_keys = requests.get(os.getenv('APPLE_KEYS_URL')).json()
-        for key in apple_keys['keys']:
+        try:
+            response = requests.get(
+                os.getenv('APPLE_KEYS_URL') or 'https://appleid.apple.com/auth/keys', timeout=10
+            )
+            response.raise_for_status()
+            apple_keys = response.json()
+        except (requests.RequestException, ValueError):
+            raise ServiceError('Apple sign-in is temporarily unavailable')
+        for key in apple_keys.get('keys', []):
             if key['kid'] == kid:
                 public_key = RSAAlgorithm.from_jwk(key)
                 return public_key
@@ -179,16 +173,22 @@ class SocialService:
         :return: dict - Decoded user information from Apple ID token
         :raises: ServiceError - if the token verification fails
         """
-        header = jwt.get_unverified_header(id_token_str)
-        public_key = SocialService.get_apple_public_key(header['kid'])
+        client_id = os.getenv('APPLE_CLIENT_ID')
+        if not client_id:
+            raise ServiceError('Apple client ID is not configured')
+        if not id_token_str or not isinstance(id_token_str, str):
+            raise ServiceError('Apple ID token is required')
 
         try:
+            header = jwt.get_unverified_header(id_token_str)
+            public_key = SocialService.get_apple_public_key(header.get('kid'))
             decoded_token = jwt.decode(
                 id_token_str,
                 key=public_key,
                 algorithms=['RS256'],
-                audience=os.getenv('APPLE_CLIENT_ID'),
-                options={"verify_exp": True}
+                audience=client_id,
+                issuer='https://appleid.apple.com',
+                options={"require": ["exp", "iss", "aud", "sub"]}
             )
             return decoded_token
         except jwt.ExpiredSignatureError:
@@ -201,17 +201,11 @@ class SocialService:
     @staticmethod
     def apple_user_profile(social_token, provider):
             
-        # Assuming 'self.social_token' in Python is like an object attribute
-        social_token = social_token # Replace this with the actual token
-
-        # Split the token by '.' and take the second part
-        apple = social_token.split('.')[1]
-
-        # Decode the base64 string and parse it as JSON
-        id_info = json.loads(base64.b64decode(apple + "==").decode("utf-8"))
+        # Never read identity from a token whose signature was not checked.
+        id_info = SocialService.verify_apple_id_token(social_token)
         
         user_data = {
-            'social_id': id_info['sub'],  # 'sub' is the unique Google ID for the user
+            'social_id': id_info['sub'],  # 'sub' is the unique Apple ID for the user
             'email_id': id_info.get('email'),
             'social_access_token': social_token
         }
