@@ -1006,6 +1006,64 @@ class PaymentP0Tests(unittest.TestCase):
             self.assertEqual(Participant.query.count(), 0)
             self.assertEqual(RefundRequest.query.one().reason, "Automatic refund because paid booking could not be fulfilled")
 
+    def _confirm_with_unknown_fee(self):
+        payload = self._create_order(quantity=1)
+        order = PaymentOrder.query.filter_by(order_key=payload["payment_order_key"]).one()
+        intent = self._intent(order)
+        # A webhook payload carries the charge as a plain id.
+        intent.latest_charge = "ch_test_ondeen"
+        charge = SimpleNamespace(id="ch_test_ondeen", balance_transaction=None)
+        with patch("app.services.payment.stripe.Charge.retrieve", return_value=charge):
+            PaymentService.confirm_order(order, intent=intent)
+        return PaymentOrder.query.one()
+
+    def test_payment_intent_captures_synchronously_so_the_fee_is_known(self):
+        with self.app.app_context():
+            intent = SimpleNamespace(id="pi_test_ondeen", client_secret="pi_test_ondeen_secret")
+            with patch("app.services.payment.stripe.PaymentIntent.create", return_value=intent) as create:
+                PaymentService.create_order(
+                    self.buyer_id,
+                    {"event_id": self.event_id, "quantity": 1, "idempotency_key": "sync-capture"},
+                )
+            self.assertEqual(create.call_args.kwargs["capture_method"], "automatic")
+
+    def test_unknown_stripe_fee_is_not_recorded_as_zero(self):
+        with self.app.app_context():
+            order = self._confirm_with_unknown_fee()
+            self.assertEqual(order.status, "payout_pending")
+            self.assertIsNone(order.stripe_cost_pence)
+            self.assertEqual(FinancialLedgerEntry.query.filter_by(entry_type="stripe_cost").count(), 0)
+            self.assertEqual(PayoutRecord.query.one().amount_pence, 1900)
+
+    def test_payout_waits_for_unknown_stripe_fee_then_deducts_it_once(self):
+        with self.app.app_context():
+            self._confirm_with_unknown_fee()
+            payout = PayoutRecord.query.one()
+            payout.eligible_on = datetime.utcnow() - timedelta(minutes=1)
+            db.session.commit()
+            os.environ["PAYMENT_PAYOUT_WORKER_ENABLED"] = "true"
+            unknown = SimpleNamespace(balance_transaction=None)
+            known = SimpleNamespace(balance_transaction=SimpleNamespace(fee=70))
+            with patch.object(PaymentService, "connected_status", return_value={"ready": True}), patch(
+                "app.services.payment.stripe.Transfer.create", return_value=SimpleNamespace(id="tr_test_ondeen")
+            ) as transfer, patch(
+                "app.services.payment.stripe.Payout.create", return_value=SimpleNamespace(id="po_test_ondeen")
+            ):
+                with patch("app.services.payment.stripe.Charge.retrieve", return_value=unknown):
+                    waiting = PaymentService.run_payouts()
+                transfer.assert_not_called()
+                self.assertEqual(PayoutRecord.query.one().status, "pending")
+                with patch("app.services.payment.stripe.Charge.retrieve", return_value=known):
+                    paid = PaymentService.run_payouts()
+            self.assertEqual(waiting["waiting"], 1)
+            self.assertEqual(paid["processed"], 1)
+            self.assertEqual(transfer.call_args.kwargs["amount"], 1830)
+            order = PaymentOrder.query.one()
+            self.assertEqual(order.stripe_cost_pence, 70)
+            self.assertEqual(order.organizer_net_pence, 1830)
+            entry = FinancialLedgerEntry.query.filter_by(entry_type="stripe_cost").one()
+            self.assertEqual(entry.amount_pence, -70)
+
     def test_payout_worker_is_gated_and_idempotent(self):
         with self.app.app_context():
             payload = self._create_order(quantity=1)

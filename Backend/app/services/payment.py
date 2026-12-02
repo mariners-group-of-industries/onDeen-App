@@ -356,6 +356,10 @@ class PaymentService:
         return stripe.PaymentIntent.create(
             amount=order.gross_amount_pence,
             currency=order.currency,
+            # Stripe defaults to automatic_async, which only exposes the Stripe
+            # fee some seconds after payment_intent.succeeded. Capture
+            # synchronously so the fee is known when the order is confirmed.
+            capture_method="automatic",
             # Keep checkout card/wallet-first. Redirect methods require a
             # browser return URL that a native app cannot guarantee; native
             # PaymentSheet still supports cards and Apple/Google Pay.
@@ -670,6 +674,32 @@ class PaymentService:
         return response
 
     @staticmethod
+    def _stripe_fee(order, charge=None):
+        """Return the Stripe fee in pence, or None while Stripe has not set it."""
+        fee = getattr(getattr(charge, "balance_transaction", None), "fee", None)
+        if fee is None and order.stripe_charge_id:
+            try:
+                charge = stripe.Charge.retrieve(order.stripe_charge_id, expand=["balance_transaction"])
+            except Exception:
+                return None
+            fee = getattr(getattr(charge, "balance_transaction", None), "fee", None)
+        return None if fee is None else int(fee)
+
+    @staticmethod
+    def _settle_stripe_cost(order, payout):
+        """Deduct a fee that was unknown at confirmation. False if still unknown."""
+        if order.stripe_cost_pence is not None:
+            return True
+        fee = PaymentService._stripe_fee(order)
+        if fee is None:
+            return False
+        order.stripe_cost_pence = fee
+        order.organizer_net_pence = max(0, int(order.organizer_net_pence or 0) - fee)
+        payout.amount_pence = max(0, int(payout.amount_pence or 0) - fee)
+        PaymentService._ledger(order, "stripe_cost", -fee, "stripe-cost", order.stripe_charge_id)
+        return True
+
+    @staticmethod
     def _repair_financial_confirmation(order):
         event = db.session.get(Event, order.event_id)
         stripe_cost = int(order.stripe_cost_pence or 0)
@@ -677,7 +707,9 @@ class PaymentService:
         order.organizer_net_pence = organizer_net
         PaymentService._ledger(order, "gross_sale", order.gross_amount_pence, "gross", order.stripe_charge_id)
         PaymentService._ledger(order, "ondeen_fee", -order.ondeen_fee_pence, "ondeen-fee", order.stripe_charge_id)
-        PaymentService._ledger(order, "stripe_cost", -stripe_cost, "stripe-cost", order.stripe_charge_id)
+        if order.stripe_cost_pence is not None:
+            # The ledger is append-only, so an unknown fee must not be written as 0.
+            PaymentService._ledger(order, "stripe_cost", -stripe_cost, "stripe-cost", order.stripe_charge_id)
         eligibility = PaymentService.eligibility_snapshot_for_event(event)
         payout = PayoutRecord.query.filter_by(order_id=order.id).first()
         if not payout:
@@ -783,14 +815,7 @@ class PaymentService:
 
         latest_charge = getattr(intent, "latest_charge", None)
         order.stripe_charge_id = PaymentService._intent_object_id(latest_charge)
-        balance_transaction = getattr(latest_charge, "balance_transaction", None) if latest_charge else None
-        if balance_transaction is None and order.stripe_charge_id:
-            try:
-                charge = stripe.Charge.retrieve(order.stripe_charge_id, expand=["balance_transaction"])
-                balance_transaction = getattr(charge, "balance_transaction", None)
-            except Exception:
-                balance_transaction = None
-        order.stripe_cost_pence = int(getattr(balance_transaction, "fee", 0) or 0)
+        order.stripe_cost_pence = PaymentService._stripe_fee(order, latest_charge)
 
         from app.services.customer.event import EventService
         try:
@@ -1571,6 +1596,17 @@ class PaymentService:
                     result["waiting"] += 1
                     continue
                 if not payout.stripe_transfer_id:
+                    if not PaymentService._settle_stripe_cost(payout.order, payout):
+                        payout.status = "pending"
+                        payout.failure_message = "Waiting for the Stripe fee"
+                        db.session.commit()
+                        result["waiting"] += 1
+                        continue
+                    if not payout.amount_pence:
+                        payout.status = "cancelled"
+                        db.session.commit()
+                        continue
+                    db.session.commit()
                     transfer_attempt = max(1, int(payout.attempt_count or 0) + 1)
                     transfer = stripe.Transfer.create(
                         amount=payout.amount_pence,
