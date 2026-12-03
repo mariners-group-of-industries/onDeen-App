@@ -174,6 +174,43 @@ class SecurityCriticalTests(unittest.TestCase):
             Users.query.filter_by(email_id=body["email_id"]).delete()
             db.session.commit()
 
+    def test_organiser_cannot_delete_or_read_attendance_of_another_organisers_event(self):
+        from datetime import datetime as dt, time as tm
+        from app.models.category import Category
+        from app.models.event import Event
+
+        with self.app.app_context():
+            if not db.session.get(Category, 95001):
+                db.session.add(Category(id=95001, title="Sec category", home_view=True))
+            db.session.add(Event(
+                id=95001, user_id=91003, title="Owner listing", category_id=95001,
+                start_date=dt(2027, 1, 10), end_date=dt(2027, 1, 10), start_time=tm(18, 0), end_time=tm(19, 0),
+                event_type=1, price_type=0, price=0, location_type=1, available=10, booked=0,
+                quantity_per_user=1, ticket_type=0, qrcode_type=0, occusr_type=1,
+                time_zone="Europe/London", status=1, created_by=91003, updated_by=91003,
+            ))
+            db.session.commit()
+            other = self._make_user(91005, role_type=3, email="sec-other-org@local.test")
+
+        attendance = self.client.post(
+            "/organizer_app/event/participant_attendance", json={"event_id": 95001}, headers=self._bearer(other)
+        ).get_json()
+        self.assertIs(attendance["status"], False)
+        self.assertNotIn("participant_list", json.dumps(attendance))
+
+        for body in ({"id": 95001, "type": 1}, {"id": 1, "type": 2, "event_id": 95001}):
+            deleted = self.client.delete(
+                "/organizer_app/event/delete", json=body, headers=self._bearer(other)
+            ).get_json()
+            self.assertIs(deleted["status"], False, body)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(Event, 95001).status, 1)
+
+        owner = self.client.post(
+            "/organizer_app/event/participant_attendance", json={"event_id": 95001}, headers=self._bearer(self.organiser_token)
+        ).get_json()
+        self.assertIs(owner["status"], True)
+
     # Token contents ------------------------------------------------------
 
     def test_login_token_does_not_contain_password_hash(self):
