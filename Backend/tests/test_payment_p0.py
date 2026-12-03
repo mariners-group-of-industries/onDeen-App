@@ -433,6 +433,23 @@ class PaymentP0Tests(unittest.TestCase):
                 )
             )
 
+    def test_organiser_participant_list_includes_buyers_without_a_journey_level(self):
+        # Guest shadow users have no journey level; they must still be listed.
+        from app.repositories.event import EventRepo
+
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(Users, self.buyer_id).journey_level_id or None)
+            payload = self._create_order(quantity=1)
+            order = PaymentOrder.query.filter_by(order_key=payload["payment_order_key"]).one()
+            with patch("app.services.payment.stripe.PaymentIntent.retrieve", return_value=self._intent(order)):
+                PaymentService.get_order(order.order_key, actor_user_id=self.buyer_id)
+            rows = EventRepo.get_event_participants({
+                "event_id": self.event_id,
+                "role_type": 3,
+                "organiser_id": self.organizer_id,
+            })
+            self.assertEqual([row["user_id"] for row in rows], [self.buyer_id])
+
     def test_failed_payment_never_confirms_booking(self):
         with self.app.app_context():
             payload = self._create_order(quantity=1)
