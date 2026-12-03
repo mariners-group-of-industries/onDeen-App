@@ -26,7 +26,7 @@ import Minus from '../../../src/assets/svg/minusBlue.svg';
 import LatestHeader from '../../components/LatestHeader';
 import Loader from '../../components/loader';
 import SlotCard from '../../components/SlotCard';
-import { eventBookingAPI, eventbyIdAPI, PaymentStatusUpdate, publicEventbyIdAPI } from '../../redux/callapis/CommonService';
+import { eventBookingAPI, eventbyIdAPI, PaymentStatusUpdate, publicEventbyIdAPI, waitForConfirmedPaymentOrder } from '../../redux/callapis/CommonService';
 import { useStatusBar } from '../../components/statusbar';
 import { useToastForPopup } from '../../context/ToastContext';
 import BookingforContainer from './BookingforContainer';
@@ -326,8 +326,7 @@ const PaymentScreen = ({ route }) => {
   };
 
   const confirmOrderWithServer = async paymentOrderKey => {
-    const response = await PaymentStatusUpdate({ payment_order_key: paymentOrderKey });
-    const result = response?.response || response;
+    const result = await waitForConfirmedPaymentOrder({ payment_order_key: paymentOrderKey });
     if (!result?.confirmed) {
       showToast('Payment is still being confirmed. Please try again in a moment.');
       return null;

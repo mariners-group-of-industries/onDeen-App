@@ -102,6 +102,24 @@ export const PaymentStatusUpdate = async (data) => {
   });
 };
 
+// After Stripe reports success the Stripe webhook and this check race to
+// confirm the order, so the first answer can be "confirming". Ask again for a
+// few seconds before telling the buyer to retry. Returns the last order payload.
+export const waitForConfirmedPaymentOrder = async (data, { attempts = 6, delayMs = 1500 } = {}) => {
+  let result = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+    const response = await PaymentStatusUpdate(data);
+    result = response?.response || response;
+    if (result?.confirmed || result?.status === 'payment_failed') {
+      return result;
+    }
+  }
+  return result;
+};
+
 export const requestPaymentRefundAPI = data => callAuthorizedApi({
   url: '/payment/refunds',
   method: 'POST',
