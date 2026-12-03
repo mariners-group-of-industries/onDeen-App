@@ -110,6 +110,70 @@ class SecurityCriticalTests(unittest.TestCase):
         )
         self.assertNotEqual(response.status_code, 403)
 
+    # Account takeover and OTP ---------------------------------------------
+
+    def test_public_speaker_register_cannot_overwrite_another_account(self):
+        from app.services.speaker.speaker import SpeakerService
+
+        body = {
+            "id": 91003,
+            "email_id": "attacker@local.test",
+            "mobile_number": "700000999",
+            "country_code": "+44",
+            "password": "attacker-pass",
+        }
+        with self.app.test_request_context(json=body):
+            result = SpeakerService.register(body, None, role_type=4)
+            self.assertIn("Not allowed to update this account", str(result))
+            victim = db.session.get(Users, 91003)
+            db.session.refresh(victim)
+            self.assertEqual(victim.email_id, "sec-org@local.test")
+            # A signed-in user may not target someone else either.
+            result = SpeakerService.register(body, "91002", role_type=4)
+            self.assertIn("Not allowed to update this account", str(result))
+
+    def test_otp_locks_after_repeated_wrong_codes(self):
+        mobile, code = "700012345", "+44"
+        with self.app.test_request_context():
+            sent = user_repo.send_otp({"mobile_number": mobile, "country_code": code}, 2)
+            right = sent.otp
+            wrong = "000000" if right != "000000" else "111111"
+            for _ in range(5):
+                self.assertIn("error", user_repo.verify_otp(mobile, wrong, 2, code))
+            # The right code no longer works once the contact is locked.
+            self.assertIn("error", user_repo.verify_otp(mobile, right, 2, code))
+
+    def test_email_otp_locks_after_repeated_wrong_codes(self):
+        email = "otp-lock@local.test"
+        with self.app.test_request_context():
+            right = user_repo.send_otp({"email_id": email}, 3).otp
+            wrong = "000000" if right != "000000" else "111111"
+            for _ in range(5):
+                self.assertIn("error", user_repo.email_verify_otp(email, wrong, 3))
+            self.assertIn("error", user_repo.email_verify_otp(email, right, 3))
+
+    def test_customer_registration_requires_a_verified_contact(self):
+        body = {
+            "first_name": "New",
+            "last_name": "Customer",
+            "email_id": "new-customer@local.test",
+            "mobile_number": "700055555",
+            "country_code": "+44",
+            "password": "Str0ng!pass",
+        }
+        with self.app.test_request_context(json=body):
+            refused = CustomerService.register(dict(body), None)
+            self.assertIn("verify your mobile number or email", str(refused))
+            self.assertIsNone(Users.query.filter_by(email_id=body["email_id"]).first())
+
+            code = user_repo.send_otp({"mobile_number": body["mobile_number"], "country_code": "+44"}, 2).otp
+            self.assertNotIsInstance(user_repo.verify_otp(body["mobile_number"], code, 2, "+44"), dict)
+            accepted = CustomerService.register(dict(body), None)
+            self.assertIn("access_token", accepted)
+            # Free the auto-assigned id other tests insert explicitly.
+            Users.query.filter_by(email_id=body["email_id"]).delete()
+            db.session.commit()
+
     # Token contents ------------------------------------------------------
 
     def test_login_token_does_not_contain_password_hash(self):

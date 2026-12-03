@@ -178,6 +178,14 @@ class CustomerService:
                 request_data['country_code']
             ):
                 raise ServiceError('invalid_otp')
+        elif not user.has_recent_verified_contact(
+            CustomerService.role_type,
+            mobile_number=request_data.get('mobile_number'),
+            country_code=request_data.get('country_code'),
+            email_id=request_data.get('email_id'),
+        ):
+            # Without this, anyone could register any phone or email unverified.
+            raise ServiceError('Please verify your mobile number or email before registering')
 
         return user_id
 

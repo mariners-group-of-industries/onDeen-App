@@ -153,6 +153,12 @@ class SpeakerService:
         country_code = request_data.get('country_code')
         mobile_number = request_data.get('mobile_number')
 
+        # Updating an existing account is only allowed for that signed-in
+        # account. The public register route has no session, so an id there
+        # would let anyone overwrite another user's email, phone and password.
+        if user_id and (not session_id or str(user_id) != str(session_id)):
+            raise ServiceError('Not allowed to update this account')
+
         if user_id:
             if user.email_check_update(email_id, role_type, user_id):
                 raise ServiceError('Email ID already exists')
@@ -162,7 +168,9 @@ class SpeakerService:
             SpeakerService.check_exists(email_id, user.email_check, 'Email ID already exists', role_type)
             SpeakerService.check_exists(mobile_number, user.mobile_check, 'Mobile number already exists', role_type, country_code)
 
-        user_obj = SpeakerRepository.get_user_by_id(user_id)
+        user_obj = SpeakerRepository.get_user_by_id(user_id) if user_id else None
+        if user_obj is not None and user_obj.role_type != role_type:
+            raise ServiceError('Not allowed to update this account')
 
         if not user_obj:
             user_data = {

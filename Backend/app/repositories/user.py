@@ -1,4 +1,4 @@
-from app.models.users import Users, User_session,Users_otp,SocialAccounts,Users_activity,Notification_History,UserMembership,NotificationPreference
+from app.models.users import Users, User_session,Users_otp,SocialAccounts,Users_activity,Notification_History,UserMembership,NotificationPreference,OtpVerifyFailure
 from app import db
 from flask_jwt_extended import create_access_token
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -42,6 +42,45 @@ def _configured_test_otp(contact_type, contact_info):
         return os.getenv("ONDEEN_TEST_OTP_CODE", "123456")
 
     return None
+
+
+# A 6-digit code is guessable without a cap on wrong answers. After this many
+# failures in the window, the contact is locked and its open codes are voided.
+OTP_MAX_FAILED_ATTEMPTS = 5
+OTP_LOCKOUT_WINDOW = timedelta(minutes=10)
+_otp_failure_table_ready = False
+
+
+def _otp_contact(mobile_number=None, country_code=None, email_id=None):
+    if email_id:
+        return f"email:{str(email_id).strip().lower()}"
+    return f"mobile:{str(country_code or '').strip()}{str(mobile_number or '').strip()}"
+
+
+def _ensure_otp_failure_table():
+    global _otp_failure_table_ready
+    if not _otp_failure_table_ready:
+        OtpVerifyFailure.__table__.create(bind=db.engine, checkfirst=True)
+        _otp_failure_table_ready = True
+
+
+def _otp_recent_failures(contact, role_type):
+    _ensure_otp_failure_table()
+    since = datetime.utcnow() - OTP_LOCKOUT_WINDOW
+    return OtpVerifyFailure.query.filter(
+        OtpVerifyFailure.contact == contact,
+        OtpVerifyFailure.role_type == role_type,
+        OtpVerifyFailure.created_on >= since,
+    ).count()
+
+
+def _otp_record_failure(contact, role_type, open_codes_query):
+    _ensure_otp_failure_table()
+    db.session.add(OtpVerifyFailure(role_type=role_type, contact=contact, created_on=datetime.utcnow()))
+    db.session.flush()
+    if _otp_recent_failures(contact, role_type) >= OTP_MAX_FAILED_ATTEMPTS:
+        open_codes_query.update({Users_otp.status: 2}, synchronize_session=False)
+    db.session.commit()
 
 
 class user:
@@ -756,15 +795,20 @@ class user:
     @staticmethod
     @handle_repository_errors
     def verify_otp(mobile_number, otp, role_type, country_code):
+        contact = _otp_contact(mobile_number=mobile_number, country_code=country_code)
+        if _otp_recent_failures(contact, role_type) >= OTP_MAX_FAILED_ATTEMPTS:
+            return {"error": "is_error", "locked": True}
         expiry_time = datetime.utcnow() - timedelta(minutes=5)
+        open_codes = db.session.query(Users_otp).filter(
+            Users_otp.mobile_number == mobile_number,
+            Users_otp.role_type == role_type,
+            Users_otp.status == 0,
+            Users_otp.country_code == country_code,
+        )
         otp_record = (
-            db.session.query(Users_otp)
+            open_codes
             .filter(
-                Users_otp.mobile_number == mobile_number,
-                Users_otp.role_type == role_type,
-                Users_otp.status == 0,
-                Users_otp.country_code == country_code,
-                Users_otp.otp == otp,
+                Users_otp.otp == str(otp),
                 Users_otp.created_on >= expiry_time  # Check OTP validity window
             )
             .limit(1)
@@ -776,8 +820,8 @@ class user:
                 otp_record.status = 1
                 db.session.commit()  # Committing OTP update
                 return otp_record
-           
 
+        _otp_record_failure(contact, role_type, open_codes)
         return {"error": "is_error"}
     
 
@@ -790,14 +834,19 @@ class user:
         #service  - customer app - CustomerService
         #                        - CustomerService - verify_otp  
         
+        contact = _otp_contact(email_id=email_id)
+        if _otp_recent_failures(contact, role_type) >= OTP_MAX_FAILED_ATTEMPTS:
+            return {"error": "is_error", "locked": True}
         expiry_time = datetime.utcnow() - timedelta(minutes=5)
+        open_codes = db.session.query(Users_otp).filter(
+            Users_otp.role_type == role_type,
+            Users_otp.status == 0,
+            Users_otp.email_id == email_id,
+        )
         otp_record = (
-            db.session.query(Users_otp)
+            open_codes
             .filter(
-                Users_otp.role_type == role_type,
-                Users_otp.status == 0,
-                Users_otp.otp == otp,
-                Users_otp.email_id == email_id,
+                Users_otp.otp == str(otp),
                 Users_otp.created_on >= expiry_time  # Check OTP validity window
             )
             .limit(1)
@@ -808,12 +857,37 @@ class user:
                 otp_record.status = 1
                 db.session.commit()  # Committing OTP update
                 return otp_record
-           
 
+        _otp_record_failure(contact, role_type, open_codes)
         return {"error": "is_error"}
     
     
     
+    @staticmethod
+    def has_recent_verified_contact(role_type, mobile_number=None, country_code=None, email_id=None, within=timedelta(hours=1)):
+        """True when this phone or email passed OTP verification recently.
+
+        Registration happens after the verify step, so the server checks the
+        verified code itself instead of trusting the app's "verified" flag.
+        """
+        since = datetime.utcnow() - within
+        checks = []
+        if mobile_number:
+            checks.append(and_(
+                Users_otp.mobile_number == str(mobile_number),
+                Users_otp.country_code == str(country_code or ''),
+            ))
+        if email_id:
+            checks.append(Users_otp.email_id == email_id)
+        if not checks:
+            return False
+        return db.session.query(Users_otp.id).filter(
+            Users_otp.role_type == role_type,
+            Users_otp.status == 1,
+            Users_otp.created_on >= since,
+            or_(*checks),
+        ).first() is not None
+
     @staticmethod
     @handle_repository_errors
     def recheck_otp(mobile_number, otp, role_type, country_code):

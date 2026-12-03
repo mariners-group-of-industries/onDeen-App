@@ -72,7 +72,16 @@ class Users_otp(db.Model):
     otp = db.Column(db.String(20), nullable=False)
     status = db.Column(db.Integer, nullable=True, default=0)
     created_on = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    
+
+
+class OtpVerifyFailure(db.Model):
+    """One wrong OTP guess, used to lock a phone or email after repeated failures."""
+    __tablename__ = "otp_verify_failure"
+    id = db.Column(db.Integer, primary_key=True)
+    role_type = db.Column(db.Integer, nullable=False)
+    contact = db.Column(db.String(255), nullable=False, index=True)
+    created_on = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+
     
 class SocialAccounts(db.Model):
     _tablename_ = "social_accounts"
