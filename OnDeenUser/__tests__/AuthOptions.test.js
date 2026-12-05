@@ -20,7 +20,7 @@ describe('user authentication options', () => {
 
     expect(login).toContain("initialValues: { email_id: '', password: '' }");
     expect(login).not.toContain('123456');
-    expect(constant).toContain("GOOGLESIGNINWEBCLIENTID = ''");
+    expect(constant).not.toContain('GOOGLESIGNINWEBCLIENTID');
     expect(login).not.toContain('GoogleSignin');
   });
 
@@ -32,7 +32,26 @@ describe('user authentication options', () => {
     expect(google).not.toContain('google2');
     expect(google).toContain('userInfo?.data?.idToken');
     expect(google).toContain('Google sign-in could not start. Please use another option.');
-    expect(mobileSignup).not.toContain('Continue with Google');
-    expect(emailSignup).not.toContain('Continue with Google');
+    // The Google button only renders once real client IDs are configured.
+    for (const screen of [mobileSignup, emailSignup]) {
+      expect(screen).toContain('isGoogleSignInConfigured() ? (');
+      expect(screen).not.toContain("import { GoogleSignin }");
+    }
+  });
+
+  it('treats placeholder Google client IDs as not configured', () => {
+    const config = require('../src/helpers/socialAuthConfig');
+    expect(config.isRealGoogleClientId(config.GOOGLE_WEB_CLIENT_ID)).toBe(false);
+    expect(config.getGoogleSignInConfig('android')).toBeNull();
+    expect(config.getGoogleSignInConfig('ios')).toBeNull();
+    expect(config.isRealGoogleClientId('123-abc.apps.googleusercontent.com')).toBe(true);
+    expect(config.isRealGoogleClientId('')).toBe(false);
+  });
+
+  it('registers social sign-ups with the backend ticket, not the short-lived provider token', () => {
+    const google = read('src/screens/SignupScreen/checkGoogleLogin.js');
+    const apple = read('src/screens/SignupScreen/checkAppleLogin.js');
+    expect(google).toContain('response?.response?.social_access_token || accessToken');
+    expect(apple).toContain('response?.response?.social_access_token || credential.identityToken');
   });
 });

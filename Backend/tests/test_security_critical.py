@@ -27,6 +27,8 @@ from app.models.users import Users  # noqa: E402
 from app.repositories.user import user as user_repo  # noqa: E402
 from app.services.customer.customer import CustomerService  # noqa: E402
 from app.services.organizer.organizer import OrganizerService  # noqa: E402
+from app.services.customer.social import SocialService  # noqa: E402
+from app.utils.custom_exception import ServiceError  # noqa: E402
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
@@ -383,10 +385,17 @@ class AppleLoginTests(unittest.TestCase):
             db.create_all()
             SecurityCriticalTests._make_user(93002, role_type=2, email="apple-2@local.test")
             user_repo.add_user_by_social_id("apple-sub", "linked", "apple", 93002)
+            SecurityCriticalTests._make_user(93003, role_type=3, email="apple-3@local.test")
+            user_repo.add_user_by_social_id("apple-org-sub", "linked", "apple", 93003)
+            SecurityCriticalTests._make_user(93012, role_type=2, email="apple-email-2@local.test")
+            SecurityCriticalTests._make_user(93013, role_type=3, email="apple-email-3@local.test")
 
     def setUp(self):
         for patcher in (
-            patch.dict(os.environ, {"APPLE_CLIENT_ID": "com.ondeen.user"}),
+            patch.dict(os.environ, {
+                "APPLE_CLIENT_ID": "",
+                "APPLE_CLIENT_IDS": "com.ondeen.user, com.app.ondeenorganizer",
+            }),
             patch("app.services.customer.social.requests.get"),
         ):
             mocked = patcher.start()
@@ -424,8 +433,106 @@ class AppleLoginTests(unittest.TestCase):
             self.assertNotIn("access_token", json.dumps(payload))
 
     def test_apple_login_is_refused_until_the_client_id_is_configured(self):
-        with patch.dict(os.environ, {"APPLE_CLIENT_ID": ""}):
+        with patch.dict(os.environ, {"APPLE_CLIENT_ID": "", "APPLE_CLIENT_IDS": ""}):
             self.assertIs(self._login(self._token())["status"], False)
+
+    def test_single_apple_client_id_still_works(self):
+        with patch.dict(os.environ, {"APPLE_CLIENT_ID": "com.ondeen.user", "APPLE_CLIENT_IDS": ""}):
+            self.assertTrue(self._login(self._token())["status"])
+
+    def _organiser_login(self, token, **extra):
+        with self.app.app_context():
+            headers = {"auth-token": self.client.get("/generate_token").get_json()["access_token"]}
+        return self.client.post(
+            "/organizer_app/login/register_social",
+            json={"provider": "apple", "access_token": token, **extra},
+            headers=headers,
+        ).get_json()
+
+    def test_organiser_apple_token_signs_in(self):
+        payload = self._organiser_login(self._token(aud="com.app.ondeenorganizer", sub="apple-org-sub"))
+        self.assertTrue(payload["status"], payload)
+        self.assertIn("access_token", payload["response"])
+
+    def test_organiser_rejects_forged_apple_tokens(self):
+        for token in (
+            None, "apple-org-sub",
+            self._token(key=self.other_key, sub="apple-org-sub"),
+            self._token(aud="com.other.app", sub="apple-org-sub"),
+        ):
+            payload = self._organiser_login(token, sub="apple-org-sub", email="apple-3@local.test")
+            self.assertIs(payload["status"], False, token)
+            self.assertNotIn("access_token", json.dumps(payload))
+
+    def test_verified_apple_email_links_the_existing_account(self):
+        for login, email, sub in (
+            (self._login, "apple-email-2@local.test", "new-apple-customer"),
+            (self._organiser_login, "apple-email-3@local.test", "new-apple-organiser"),
+        ):
+            payload = login(self._token(sub=sub, email=email, email_verified="true"))
+            self.assertTrue(payload["status"], payload)
+            self.assertIn("access_token", payload["response"])
+            with self.app.app_context():
+                self.assertIsNotNone(user_repo.check_social_id(sub, "apple", 2 if login == self._login else 3))
+
+    def test_unverified_apple_email_does_not_link_an_account(self):
+        for login, email in (
+            (self._login, "apple-email-2@local.test"),
+            (self._organiser_login, "apple-email-3@local.test"),
+        ):
+            payload = login(self._token(sub="unverified-sub", email=email, email_verified=False))
+            self.assertTrue(payload["status"], payload)
+            self.assertIs(payload["response"]["is_register"], False)
+            self.assertNotIn("access_token", payload["response"])
+
+    def test_new_organiser_gets_the_name_the_app_sent(self):
+        payload = self._organiser_login(
+            self._token(sub="brand-new-apple", email="new@privaterelay.appleid.com", email_verified=True),
+            first_name="Amina", last_name="Khan",
+        )
+        self.assertIs(payload["response"]["is_register"], False)
+        self.assertEqual(payload["response"]["provider"], "apple")
+        self.assertEqual(payload["response"]["first_name"], "Amina")
+        self.assertEqual(payload["response"]["social_id"], "brand-new-apple")
+
+    def test_new_apple_user_gets_a_registration_ticket_that_outlives_the_apple_token(self):
+        payload = self._login(self._token(sub="ticket-sub", email="t@privaterelay.appleid.com", email_verified=True))
+        ticket = payload["response"]["social_access_token"]
+        with self.app.app_context(), patch("time.time", return_value=time.time() + 30 * 60):
+            identity = SocialService.verify_registration_identity("apple", ticket, 2)
+        self.assertEqual(identity["sub"], "ticket-sub")
+        self.assertEqual(identity["provider"], "apple")
+
+    def test_registration_ticket_is_bound_to_provider_role_and_expiry(self):
+        identity = {"sub": "s", "provider": "apple", "email": None, "email_verified": False}
+        ticket = SocialService.issue_registration_ticket(identity, 2)
+        for provider, role in (("google", 2), ("apple", 3)):
+            with self.assertRaises(ServiceError):
+                SocialService.verify_registration_identity(provider, ticket, role)
+        with patch("time.time", return_value=time.time() - 2 * 60 * 60):
+            stale = SocialService.issue_registration_ticket(identity, 2)
+        with self.assertRaisesRegex(ServiceError, "expired"):
+            SocialService.verify_registration_identity("apple", stale, 2)
+
+    def test_registration_ticket_and_login_token_are_not_interchangeable(self):
+        ticket = SocialService.issue_registration_ticket(
+            {"sub": "93002", "provider": "apple", "email": None, "email_verified": False}, 2)
+        response = self.client.get("/customer_app/users/get_profile", headers={"Authorization": f"Bearer {ticket}"})
+        self.assertNotEqual(response.status_code, 200)
+        self.assertNotIn("apple-2@local.test", response.get_data(as_text=True))
+        with self.app.app_context():
+            login_token = user_repo.generate_token(Users.query.get(93002), 2)
+        with self.assertRaises(ServiceError):
+            SocialService.verify_registration_identity("apple", login_token, 2)
+
+    def test_organiser_registration_cannot_link_a_claimed_apple_id(self):
+        body = {"provider": "apple", "social_id": "victim-sub", "access_token": self._token(key=self.other_key)}
+        with self.app.test_request_context(json=body), patch(
+            "app.repositories.user.user.add_user_by_social_id"
+        ) as link:
+            result = OrganizerService.register(body, None)
+            self.assertIn("Invalid Apple ID token", str(result))
+            link.assert_not_called()
 
     def test_registration_cannot_link_a_claimed_apple_id(self):
         body = {"provider": "apple", "social_id": "victim-sub", "access_token": self._token(key=self.other_key)}

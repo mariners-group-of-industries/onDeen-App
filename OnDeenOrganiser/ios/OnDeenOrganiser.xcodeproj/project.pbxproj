@@ -770,6 +770,7 @@
 					"\"$(PODS_ROOT)/../../node_modules/react-native-reanimated/apple\"",
 					"\"$(PODS_ROOT)/../../node_modules/react-native-reanimated/Common/cpp\"",
 				);
+				CODE_SIGN_ENTITLEMENTS = OnDeenOrganiser/OnDeenOrganiser.entitlements;
 				INFOPLIST_FILE = OnDeenOrganiser/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.3;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -947,6 +948,7 @@
 					"\"$(PODS_ROOT)/../../node_modules/react-native-reanimated/apple\"",
 					"\"$(PODS_ROOT)/../../node_modules/react-native-reanimated/Common/cpp\"",
 				);
+				CODE_SIGN_ENTITLEMENTS = OnDeenOrganiser/OnDeenOrganiser.entitlements;
 				INFOPLIST_FILE = OnDeenOrganiser/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.3;
 				LD_RUNPATH_SEARCH_PATHS = (

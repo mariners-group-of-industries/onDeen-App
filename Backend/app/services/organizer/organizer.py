@@ -196,11 +196,14 @@ class OrganizerService:
         country_code = request_data.get('country_code')
         mobile_number = request_data.get('mobile_number')
         
-        # Never link a Google account from an ID the client merely claims.
-        google_identity = None
-        google_token = request_data.get('social_access_token') or request_data.get('access_token')
-        if request_data.get('social_id') or request_data.get('sub'):
-            google_identity = SocialService.verify_google_token(google_token)
+        # Never link a Google or Apple account from an ID the client merely claims.
+        social_identity = None
+        social_token = request_data.get('social_access_token') or request_data.get('access_token')
+        provider = SocialService.normalize_provider(request_data.get('provider'))
+        if provider or request_data.get('social_id') or request_data.get('sub'):
+            # Older builds send a social_id with no provider; those were always Google.
+            social_identity = SocialService.verify_registration_identity(
+                provider or 'google', social_token, OrganizerService.role_type)
 
         # Check if user already exists
         OrganizerService.check_exists(
@@ -350,8 +353,9 @@ class OrganizerService:
                             OrganizerRepository.add_organizer_subcategory(
                                 organizer_subcategory_data)
 
-        if google_identity:
-            user.add_user_by_social_id(google_identity['sub'], google_token, 'google', user_obj.id)
+        if social_identity:
+            user.add_user_by_social_id(
+                social_identity['sub'], social_token, social_identity['provider'], user_obj.id)
         
 
         # Every newly submitted organisation is reviewable.  Seeded/demo
@@ -398,14 +402,14 @@ class OrganizerService:
             raise ServiceError(error_message)
     
     @staticmethod
-    def social_response(profile):
+    def social_response(profile, provider='google'):
         if profile.status in [2, 3]:
             raise ServiceError('Your account has been deactivated')
 
         organization = OrganizerRepository.get_organization_by_user_id(profile.id)
         access_token = user.generate_token(profile, OrganizerService.role_type, auth_method="social")
         return {
-            'message': 'Google login successful',
+            'message': f"{provider.capitalize()} login successful",
             'access_token': access_token,
             'is_register': True,
             'user_profile_image': profile.profile_image,
@@ -417,48 +421,56 @@ class OrganizerService:
     @staticmethod
     @handle_service_errors
     def register_social(request_data):
-        provider = request_data.get('provider')
-        if provider not in ['google', 'google2']:
+        provider = SocialService.normalize_provider(request_data.get('provider'))
+        if not provider:
             raise ServiceError('Unsupported social provider')
 
         # Identity comes only from the verified token, never from the request body.
-        google_token = request_data.get('social_access_token') or request_data.get('access_token')
-        id_info = SocialService.verify_google_token(google_token)
-        social_id = id_info['sub']
-        email_id = id_info['email']
+        social_token = request_data.get('social_access_token') or request_data.get('access_token')
+        identity = SocialService.verify_identity(provider, social_token)
+        social_id = identity['sub']
+        email_id = identity['email']
 
-        social_data = user.check_social_id(social_id, 'google', OrganizerService.role_type)
+        social_data = user.check_social_id(social_id, provider, OrganizerService.role_type)
         if social_data:
             linked_profile = user.get_userby_id(social_data.user_id)
             if linked_profile and linked_profile.role_type == OrganizerService.role_type:
-                return OrganizerService.social_response(linked_profile)
+                return OrganizerService.social_response(linked_profile, provider)
 
-        organizer_user = user.email_check(email_id, OrganizerService.role_type)
+        # Link an existing organiser only by an email the provider has verified.
+        organizer_user = (
+            user.email_check(email_id, OrganizerService.role_type)
+            if identity['email_verified'] else None
+        )
         if organizer_user:
             if organizer_user.status in [2, 3]:
                 raise ServiceError('Your account has been deactivated')
             if not social_data or social_data.user_id != organizer_user.id:
                 user.add_user_by_social_id(
                     social_id,
-                    google_token,
-                    'google',
+                    social_token,
+                    provider,
                     organizer_user.id,
                 )
-            return OrganizerService.social_response(organizer_user)
+            return OrganizerService.social_response(organizer_user, provider)
 
-        name = id_info.get('name') or ''
-        name_parts = name.split(' ', 1)
+        # Apple leaves the name out of the token; fall back to what the app sent.
+        first_name = identity['first_name'] or str(request_data.get('first_name') or '').strip()
+        last_name = identity['last_name'] or str(request_data.get('last_name') or '').strip()
         return {
             'is_register': False,
             'social_id': social_id,
             'sub': social_id,
-            'email_id': email_id,
-            'email': email_id,
-            'first_name': id_info.get('given_name') or (name_parts[0] if name_parts else ''),
-            'last_name': id_info.get('family_name') or (name_parts[1] if len(name_parts) > 1 else ''),
-            'name': name,
-            'profile_image': id_info.get('picture'),
-            'provider': 'google',
+            'email_id': email_id or '',
+            'email': email_id or '',
+            'first_name': first_name,
+            'last_name': last_name,
+            'name': identity['name'] or f"{first_name} {last_name}".strip(),
+            'profile_image': identity['picture'],
+            'provider': provider,
+            # Registration needs a credential that outlives the sign-up form.
+            'social_access_token': SocialService.issue_registration_ticket(
+                identity, OrganizerService.role_type),
         }
 
 

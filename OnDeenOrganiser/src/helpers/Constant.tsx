@@ -440,7 +440,7 @@ export const BASE_URL =
     ? BUNDLED_BACKEND_URL.trim().replace(/\/+$/, '')
     : BASE_PRODUCTION_URL;
 export const BASE_URL_FOR_FILE = BASE_URL;
-export const GOOGLESIGNINWEBCLIENTID = '';
+// Google sign-in client IDs live in ./socialAuthConfig.js.
 
 export const GOOGLE_MAP_KEY = 'AIzaSyDBTtqonbRbgnyN_vx9X9eOPVNQbm_550E';
 

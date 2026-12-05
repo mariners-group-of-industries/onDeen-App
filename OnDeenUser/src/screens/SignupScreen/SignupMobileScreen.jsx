@@ -18,6 +18,11 @@ import { fontFamilies } from '../../assets/fonts/fonts';
 import { useToastForPopup } from '../../context/ToastContext';
 import { DEBUG_OTP, isDebugApiMocksEnabled } from '../../helpers/debugApiMocks';
 import { handleAppleLogin } from './checkAppleLogin';
+import { handleGoogleLogin } from './checkGoogleLogin';
+import { isGoogleSignInConfigured } from '../../helpers/socialAuthConfig';
+
+// Load the native module only on builds that can use it.
+const getGoogleSignin = () => require('@react-native-google-signin/google-signin').GoogleSignin;
 
 const SignupMobileScreen = () => {
   const insets = useSafeAreaInsets();
@@ -186,6 +191,16 @@ const SignupMobileScreen = () => {
                         onPress={() => handleAppleLogin({ dispatch, navigation, showToast })}
                         title="Continue with Apple"
                         iconName={'apple'}
+                        iconSize={22}
+                        containerStyle={styles.socialButtonContainerApple}
+                        textStyle={styles.socialButtonLabel}
+                      />
+                    ) : null}
+                    {isGoogleSignInConfigured() ? (
+                      <SocialButton
+                        onPress={() => handleGoogleLogin(dispatch, navigation, getGoogleSignin(), showToast)}
+                        title="Continue with Google"
+                        iconName={'google'}
                         iconSize={22}
                         containerStyle={styles.socialButtonContainerApple}
                         textStyle={styles.socialButtonLabel}

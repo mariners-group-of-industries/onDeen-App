@@ -81,7 +81,8 @@ export const handleAppleLogin = async ({ dispatch, navigation, showToast }) => {
     navigation.navigate('Registration', {
       IsGoogleLogin: false,
       isVerified: false,
-      socialAccessToken: credential.identityToken,
+      // Apple's token expires in 10 minutes; the backend's registration ticket lasts an hour.
+      socialAccessToken: response?.response?.social_access_token || credential.identityToken,
       socialId: credential.user || response?.response?.social_id,
       socialProvider: 'apple',
       userData: {

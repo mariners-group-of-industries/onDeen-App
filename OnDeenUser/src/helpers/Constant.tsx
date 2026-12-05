@@ -1,9 +1,5 @@
 import * as Yup from 'yup';
-// Google sign-in is intentionally disabled until the iOS URL-scheme/client
-// configuration is available for this app.  Keeping this empty prevents the
-// native module from opening a redbox; the auth helper still returns a
-// friendly fallback if an old route invokes it.
-export const GOOGLESIGNINWEBCLIENTID = ''
+// Google sign-in client IDs live in ./socialAuthConfig.js.
 
 export const ITS_LIVE = false
 export const ENABLE_VERSION_UPDATE_CHECK = ITS_LIVE

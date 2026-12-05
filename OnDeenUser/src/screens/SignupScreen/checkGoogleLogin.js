@@ -2,43 +2,33 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createRegisterSocial } from "../../redux/callapis/CommonService";
 import { setIsSkippedLoginAllow, setLoginState, setLoginToken } from "../../redux/slices/loginSlice";
 import { setAccessToken } from "../../redux/slices/verifyOtpSlice";
-import { GOOGLESIGNINWEBCLIENTID } from "../../helpers/Constant";
+import { Platform } from "react-native";
+import { getGoogleSignInConfig } from "../../helpers/socialAuthConfig";
 
 let googleLoginInFlight = false;
 
+// DEVELOPER_ERROR (code 10) means the OAuth clients don't match this build:
+// wrong SHA-1, or web and Android clients from different Google Cloud projects.
 const isDeveloperConfigurationError = (error) => {
     const code = String(error?.code || '');
     const message = String(error?.message || '');
     return (
-        code.includes('10') ||
+        code === '10' ||
         code.includes('DEVELOPER_ERROR') ||
         message.includes('DEVELOPER_ERROR') ||
         message.includes('ApiException: 10')
     );
 };
 
-const googleConfig = GOOGLESIGNINWEBCLIENTID
-    ? { webClientId: GOOGLESIGNINWEBCLIENTID, offlineAccess: false }
-    : null;
-
 const signInWithGoogle = async (GoogleSignin) => {
+    const googleConfig = getGoogleSignInConfig();
     if (!googleConfig) {
         const error = new Error('Google sign-in is not configured for this build');
         error.code = 'NOT_CONFIGURED';
         throw error;
     }
     GoogleSignin.configure(googleConfig);
-
-    try {
-        return await GoogleSignin.signIn();
-    } catch (error) {
-        if (!isDeveloperConfigurationError(error) || !GOOGLESIGNINWEBCLIENTID) {
-            throw error;
-        }
-
-        GoogleSignin.configure(googleConfig);
-        return GoogleSignin.signIn();
-    }
+    return GoogleSignin.signIn();
 };
 
 export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, showToast) => {
@@ -48,17 +38,23 @@ export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, show
 
     googleLoginInFlight = true;
     try {
-        // Check for Play Services
-        const hasPlayService = await GoogleSignin.hasPlayServices({
-            showPlayServicesUpdateDialog: true,
-        });
-        if (!hasPlayService) {
-            showToast('Google Play Services not available');
-            return;
+        // Play Services only exist on Android.
+        if (Platform.OS === 'android') {
+            const hasPlayService = await GoogleSignin.hasPlayServices({
+                showPlayServicesUpdateDialog: true,
+            });
+            if (!hasPlayService) {
+                showToast('Google Play Services not available');
+                return;
+            }
         }
 
         // Sign in with Google
         const userInfo = await signInWithGoogle(GoogleSignin);
+        // v13 reports a cancelled sign-in as a result, not an error.
+        if (userInfo?.type === 'cancelled') {
+            return;
+        }
         const googleUser = userInfo?.data?.user || userInfo?.user;
         const userEmail = googleUser?.email;
         if (!userEmail) {
@@ -109,7 +105,8 @@ export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, show
                     userData: googleUser,
                     IsGoogleLogin: true,
                     isVerified: false,
-                    socialAccessToken: accessToken,
+                    // The backend's registration ticket outlives the Google token.
+                    socialAccessToken: response?.response?.social_access_token || accessToken,
                     socialId: googleUser?.id,
                     socialProvider: 'google',
                 });
@@ -148,6 +145,8 @@ export const handleGoogleLogin = async (dispatch, navigation, GoogleSignin, show
             showToast('Google Play Services not available');
         } else if (e?.code === 'NOT_CONFIGURED') {
             showToast('Google sign-in is not available on this build');
+        } else if (isDeveloperConfigurationError(e)) {
+            showToast('Google sign-in is misconfigured for this build. Please use another option.');
         } else {
             showToast('Google sign-in could not start. Please use another option.');
         }

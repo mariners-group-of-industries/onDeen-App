@@ -91,14 +91,20 @@ class ViewController: UIViewController {
         #endif
     }
     func triggerGoogle(){
-        guard let clientID = FirebaseApp.app()?.options.clientID else { return }
-
-        // Create Google Sign In configuration object.
-        let config = GIDConfiguration(clientID: clientID)
+        guard let config = SocialSignInConfig.google() else {
+            Utils.showToast(message: "Google sign-in is not available on this build")
+            return
+        }
         GIDSignIn.sharedInstance.configuration = config
 
         // Start the sign in flow!
         GIDSignIn.sharedInstance.signIn(withPresenting: self) { [unowned self] result, error in
+            if let error = error {
+                if !SocialSignInConfig.isCancelled(error) {
+                    Utils.showToast(message: "Google sign-in failed. Please try again.")
+                }
+                return
+            }
             if error == nil{
                 if let user = result?.user{
                     var email = ""
@@ -115,12 +121,11 @@ class ViewController: UIViewController {
                     }
                     UserDefaults.standard.set(email, forKey: "appleAuthorizedEmail")
                     UserDefaults.standard.set(name, forKey: "appleAuthorizedName")
-                    print(user.profile?.name ?? "")
-                    print(user.profile?.givenName ?? "")
-                    print(user.profile?.familyName ?? "")
-                    print(user.profile?.email ?? "")
-                    let idToken = user.idToken?.tokenString ?? ""
-                    print(idToken)
+                    // The backend only trusts a signed Google ID token.
+                    guard let idToken = user.idToken?.tokenString, !idToken.isEmpty else {
+                        Utils.showToast(message: "Failed to get authentication token from Google")
+                        return
+                    }
                     let userInfo = ["email_id":email,
                                     "first_name":name,
                                     "last_name":lastName,
@@ -223,7 +228,6 @@ extension ViewController: ASAuthorizationControllerDelegate,ASAuthorizationContr
              if let identityToken = appleIDCredential.identityToken,
                 let token = String(data: identityToken, encoding: .utf8){
                  // Store the userIdentifier for future sign-in
-                 print("token ID: \(token)")
                  UserDefaults.standard.set(userIdentifier, forKey: "appleAuthorizedUserIdKey")
                  let savedEmail = UserDefaults.standard.string(forKey: "appleAuthorizedEmail") ?? ""
                  let name = UserDefaults.standard.string(forKey: "appleAuthorizedName") ?? ""
@@ -291,7 +295,9 @@ extension ViewController: ASAuthorizationControllerDelegate,ASAuthorizationContr
             return self.view.window!
         }
     func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        print("Authorization failed: \(error.localizedDescription)")
+        if !SocialSignInConfig.isCancelled(error) {
+            Utils.showToast(message: "Apple sign-in failed. Please try again.")
+        }
     }
     func triggerRegisterUser(data:[String:Any]){
         let user = data["user_data"] as? [String:Any] ?? [String:Any]()
@@ -335,5 +341,26 @@ extension ViewController: ASAuthorizationControllerDelegate,ASAuthorizationContr
                 }
             }
         }
+    }
+}
+
+/// Google and Apple sign-in settings shared by the login screens.
+enum SocialSignInConfig {
+    /// Google configuration, or nil if Firebase has no iOS client ID.
+    /// If Info.plist has a real OnDeenGoogleServerClientID (the Web client ID), ID tokens are issued
+    /// for the Web client, the same as in the React Native apps. Otherwise they are issued for
+    /// this app's iOS client, which the backend's GOOGLE_OAUTH_CLIENT_IDS must then list.
+    static func google() -> GIDConfiguration? {
+        guard let clientID = FirebaseApp.app()?.options.clientID else { return nil }
+        let server = (Bundle.main.object(forInfoDictionaryKey: "OnDeenGoogleServerClientID") as? String) ?? ""
+        let hasServerClient = server.hasSuffix(".apps.googleusercontent.com") && !server.hasPrefix("REPLACE_WITH")
+        return GIDConfiguration(clientID: clientID, serverClientID: hasServerClient ? server : nil)
+    }
+
+    /// True when the user closed the Google or Apple sheet themselves.
+    static func isCancelled(_ error: Error) -> Bool {
+        if let googleError = error as? GIDSignInError, googleError.code == .canceled { return true }
+        if let appleError = error as? ASAuthorizationError, appleError.code == .canceled { return true }
+        return false
     }
 }

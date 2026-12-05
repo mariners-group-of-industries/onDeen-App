@@ -4,6 +4,7 @@ import {
   Image,
   Keyboard,
   Modal,
+  Platform,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -15,7 +16,6 @@ import {
 import {useNavigation, useRoute} from '@react-navigation/native';
 import {useFormik} from 'formik';
 import * as Yup from 'yup';
-import {GoogleSignin} from '@react-native-google-signin/google-signin';
 import {useDispatch, useSelector} from 'react-redux';
 import CustomeInput from '../../components/CustomeInput';
 import GradientButton from '../../components/gradientButton';
@@ -25,7 +25,11 @@ import {fontScale, heightScale, widthScale} from '../../helpers/scale';
 import {useToast} from '../../context/ToastContext';
 import {organizerEmailSendOtpAPI} from '../../services/authService';
 import {handleGoogleLogin} from './checkGoogleLogin';
-import {GOOGLESIGNINWEBCLIENTID} from '../../helpers/Constant';
+import {handleAppleLogin} from './checkAppleLogin';
+import {isGoogleSignInConfigured} from '../../helpers/socialAuthConfig';
+
+// Load the native module only on builds that can use it.
+const getGoogleSignin = () => require('@react-native-google-signin/google-signin').GoogleSignin;
 
 const SignupEmailScreen = () => {
   const navigation = useNavigation();
@@ -73,7 +77,7 @@ const SignupEmailScreen = () => {
     handleGoogleLogin({
       dispatch,
       navigation,
-      GoogleSignin,
+      GoogleSignin: getGoogleSignin(),
       showToast,
       authToken,
     });
@@ -171,7 +175,19 @@ const SignupEmailScreen = () => {
                 containerStyle={styles.socialButtonContainer}
                 textStyle={styles.socialButtonLabel}
               />
-              {!isFromForgotPassword && GOOGLESIGNINWEBCLIENTID && (
+              {!isFromForgotPassword && Platform.OS === 'ios' && (
+                <SocialButton
+                  onPress={() =>
+                    handleAppleLogin({dispatch, navigation, showToast, authToken})
+                  }
+                  title="Continue with Apple"
+                  iconName="apple"
+                  iconSize={22}
+                  containerStyle={styles.socialButtonContainerApple}
+                  textStyle={styles.socialButtonLabel}
+                />
+              )}
+              {!isFromForgotPassword && isGoogleSignInConfigured() && (
                 <SocialButton
                   onPress={handleGooglePress}
                   title="Continue with Google"
