@@ -1,6 +1,7 @@
 import {organizerRegisterSocialAPI} from '../../services/authService';
 import {setLoginToken} from '../../redux/slices/loginSlice';
-import {GOOGLESIGNINWEBCLIENTID} from '../../helpers/Constant';
+import {Platform} from 'react-native';
+import {getGoogleSignInConfig} from '../../helpers/socialAuthConfig';
 
 const googleErrorMessage = error => {
   const code = error?.code || '';
@@ -17,6 +18,9 @@ const googleErrorMessage = error => {
   if (code === 'NOT_CONFIGURED') {
     return 'Google sign-in is not configured on this build';
   }
+  if (isDeveloperConfigurationError(error)) {
+    return 'Google sign-in is misconfigured for this build. Please use another option.';
+  }
 
   return 'Google sign-in failed. Please try again.';
 };
@@ -29,41 +33,30 @@ const backendErrorMessage = response => {
   return message || 'Google login failed';
 };
 
-const isDeveloperConfigurationError = error => {
+// DEVELOPER_ERROR (code 10) means the OAuth clients don't match this build:
+// wrong SHA-1, or web and Android clients from different Google Cloud projects.
+function isDeveloperConfigurationError(error) {
   const code = String(error?.code || '');
   const message = String(error?.message || '');
   return (
-    code.includes('10') ||
+    code === '10' ||
     code.includes('DEVELOPER_ERROR') ||
     message.includes('DEVELOPER_ERROR') ||
     message.includes('ApiException: 10')
   );
-};
-
-const googleConfig = GOOGLESIGNINWEBCLIENTID
-  ? {webClientId: GOOGLESIGNINWEBCLIENTID, offlineAccess: false}
-  : null;
+}
 
 let googleLoginInFlight = false;
 
 const signInWithGoogle = async GoogleSignin => {
+  const googleConfig = getGoogleSignInConfig();
   if (!googleConfig) {
     const error = new Error('Google sign-in is not configured for this build');
     error.code = 'NOT_CONFIGURED';
     throw error;
   }
   GoogleSignin.configure(googleConfig);
-
-  try {
-    return await GoogleSignin.signIn();
-  } catch (error) {
-    if (!isDeveloperConfigurationError(error) || !GOOGLESIGNINWEBCLIENTID) {
-      throw error;
-    }
-
-    GoogleSignin.configure(googleConfig);
-    return GoogleSignin.signIn();
-  }
+  return GoogleSignin.signIn();
 };
 
 export const handleGoogleLogin = async ({
@@ -79,16 +72,23 @@ export const handleGoogleLogin = async ({
 
   googleLoginInFlight = true;
   try {
-    const hasPlayServices = await GoogleSignin.hasPlayServices({
-      showPlayServicesUpdateDialog: true,
-    });
+    // Play Services only exist on Android.
+    if (Platform.OS === 'android') {
+      const hasPlayServices = await GoogleSignin.hasPlayServices({
+        showPlayServicesUpdateDialog: true,
+      });
 
-    if (!hasPlayServices) {
-      showToast?.('Google Play Services is not available');
-      return;
+      if (!hasPlayServices) {
+        showToast?.('Google Play Services is not available');
+        return;
+      }
     }
 
     const userInfo = await signInWithGoogle(GoogleSignin);
+    // v13 reports a cancelled sign-in as a result, not an error.
+    if (userInfo?.type === 'cancelled') {
+      return;
+    }
     const googleUser = userInfo?.data?.user || userInfo?.user;
 
     if (!googleUser?.email || !googleUser?.id) {
@@ -135,7 +135,8 @@ export const handleGoogleLogin = async ({
       userData: googleUser,
       IsGoogleLogin: true,
       social_id: socialUser.social_id || googleUser.id,
-      social_access_token: payload.access_token,
+      // The backend's registration ticket outlives the Google token.
+      social_access_token: socialUser.social_access_token || payload.access_token,
       provider: 'google',
     });
   } catch (error) {

@@ -1128,6 +1128,9 @@ class EventService:
         if not delete_function:
             raise ServiceError(f"Unsupported entity type: {entity_type}")
 
+        # Every delete targets one event; it must belong to the signed-in organiser.
+        EventService._owned_event(entity_id if entity_type in (1, 11) else event_id, session_id)
+
         # Call the delete function with the entity ID and session ID
         if entity_type == 1 or entity_type == 11:
             delete_function(entity_id, session_id)
@@ -1418,8 +1421,12 @@ class EventService:
 
     @staticmethod
     @handle_service_errors
-    def get_participant_attendance_list(request_data):
-        participant_id=request_data.get('participant_id')
+    def get_participant_attendance_list(request_data, session_id):
+        participant_id=(request_data or {}).get('participant_id')
+        participant = Participant.query.filter_by(id=participant_id).first() if participant_id else None
+        if not participant:
+            raise ServiceError("Participant not found")
+        EventService._owned_event(participant.event_id, session_id)
         events= EventRepo.get_participant_attendance_list(participant_id)
         return events
         
@@ -1454,7 +1461,10 @@ class EventService:
 
     @staticmethod
     @handle_service_errors
-    def participant_attendance(request_data):
+    def participant_attendance(request_data, session_id):
+        # Returns attendees' names, emails and phone numbers: owner only.
+        request_data = dict(request_data or {})
+        EventService._owned_event(request_data.get('event_id'), session_id)
         obj = EventRepo.participant_attendance(request_data)
         if isinstance(obj, dict) and 'error' in obj:
             raise ServiceError('Unable to get participants')

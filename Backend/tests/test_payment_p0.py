@@ -305,6 +305,37 @@ class PaymentP0Tests(unittest.TestCase):
             self.assertEqual(PaymentOrder.query.count(), 1)
             create.assert_called_once()
 
+    def test_signed_in_retry_with_text_user_id_returns_the_same_order(self):
+        # The login token yields the user id as text; a retry must not be refused.
+        with self.app.app_context():
+            first = self._create_order(key="text-id-retry")
+            with patch("app.services.payment.stripe.PaymentIntent.retrieve", return_value=SimpleNamespace(client_secret="pi_test_ondeen_secret")):
+                second = PaymentService.create_order(
+                    str(self.buyer_id),
+                    {"event_id": self.event_id, "quantity": 1, "idempotency_key": "text-id-retry"},
+                )
+            self.assertEqual(first["payment_order_key"], second["payment_order_key"])
+            self.assertEqual(second["client_secret"], "pi_test_ondeen_secret")
+            self.assertEqual(PaymentOrder.query.count(), 1)
+
+    def test_retry_after_paid_order_used_the_per_user_limit_returns_that_order(self):
+        with self.app.app_context():
+            db.session.get(Event, self.event_id).quantity_per_user = 1
+            db.session.commit()
+            payload = self._create_order(key="paid-then-retry")
+            order = PaymentOrder.query.filter_by(order_key=payload["payment_order_key"]).one()
+            with patch("app.services.payment.stripe.PaymentIntent.retrieve", return_value=self._intent(order)):
+                PaymentService.get_order(order.order_key, actor_user_id=self.buyer_id)
+            with patch("app.services.payment.stripe.PaymentIntent.create") as create:
+                retry = PaymentService.create_order(
+                    str(self.buyer_id),
+                    {"event_id": self.event_id, "quantity": 1, "idempotency_key": "paid-then-retry"},
+                )
+            create.assert_not_called()
+            self.assertTrue(retry["confirmed"])
+            self.assertEqual(retry["payment_order_key"], order.order_key)
+            self.assertEqual(Participant.query.count(), 1)
+
     def test_same_idempotency_key_rejects_a_different_ticket_selection(self):
         with self.app.app_context():
             self._create_order(quantity=1, key="selection-bound-key")
@@ -401,6 +432,23 @@ class PaymentP0Tests(unittest.TestCase):
                     PaymentService.BANK_HOLIDAY_CALENDAR_RULESET
                 )
             )
+
+    def test_organiser_participant_list_includes_buyers_without_a_journey_level(self):
+        # Guest shadow users have no journey level; they must still be listed.
+        from app.repositories.event import EventRepo
+
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(Users, self.buyer_id).journey_level_id or None)
+            payload = self._create_order(quantity=1)
+            order = PaymentOrder.query.filter_by(order_key=payload["payment_order_key"]).one()
+            with patch("app.services.payment.stripe.PaymentIntent.retrieve", return_value=self._intent(order)):
+                PaymentService.get_order(order.order_key, actor_user_id=self.buyer_id)
+            rows = EventRepo.get_event_participants({
+                "event_id": self.event_id,
+                "role_type": 3,
+                "organiser_id": self.organizer_id,
+            })
+            self.assertEqual([row["user_id"] for row in rows], [self.buyer_id])
 
     def test_failed_payment_never_confirms_booking(self):
         with self.app.app_context():

@@ -5746,7 +5746,7 @@ class EventRepo:
         ).join(Event, Participant.event_id == Event.id) \
          .join(Organization, Event.user_id == Organization.user_id, isouter=True) \
          .join(Users, Participant.user_id == Users.id) \
-         .join(JourneyLevel, Users.journey_level_id == JourneyLevel.id) \
+         .outerjoin(JourneyLevel, Users.journey_level_id == JourneyLevel.id) \
          .outerjoin(PaymentTransaction, PaymentTransaction.participant_id == Participant.id) \
          .outerjoin(Request_buddy, and_(Request_buddy.user_id == Participant.user_id,Request_buddy.event_id == Participant.event_id,Request_buddy.type == 1))\
          .outerjoin(buddy_alias, Request_buddy.buddy_id == buddy_alias.id)

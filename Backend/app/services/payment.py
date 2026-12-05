@@ -345,6 +345,32 @@ class PaymentService:
         )
 
     @staticmethod
+    def _requested_selection_signature(request_data):
+        """Signature of what the client asked for, without availability checks.
+
+        A retry of an order that already exists must be matched against the
+        original selection even when the tickets are now sold out or the buyer
+        has reached the per-user limit because of that very order.
+        """
+        requested_tickets = request_data.get("tickets") or []
+        if requested_tickets:
+            signature = []
+            for requested in requested_tickets:
+                if not isinstance(requested, dict):
+                    raise ServiceError("Invalid ticket selection")
+                signature.append((
+                    PaymentService._whole_number(requested.get("id"), "Invalid ticket selection"),
+                    PaymentService._whole_number(requested.get("quantity"), "Invalid ticket selection"),
+                ))
+            return sorted(signature)
+        raw_quantity = request_data.get("quantity")
+        quantity = 0 if raw_quantity in (None, "") else PaymentService._whole_number(
+            raw_quantity,
+            "Ticket quantity must be a positive whole number",
+        )
+        return [(0, quantity)]
+
+    @staticmethod
     def _existing_selection_signature(order):
         return sorted(
             (int(item.ticket_id or 0), int(item.quantity or 0))
@@ -395,26 +421,21 @@ class PaymentService:
         }
         if client_money_fields.intersection(request_data):
             raise ServiceError("Payment totals are calculated securely by OnDeen")
+        # Authenticated ids arrive as text from the login token; orders store integers.
+        buyer_user_id = PaymentService._whole_number(buyer_user_id, "Invalid buyer")
         event_id = request_data.get("event_id")
         event = Event.query.filter_by(id=event_id, status=1).with_for_update().first()
         if not event:
             raise ServiceError("Invalid or inactive event")
         if event.price_type != 1:
             raise ServiceError("This listing does not require payment")
-        PaymentService.require_paid_listing_ready(event.user_id)
-
-        items = PaymentService._validate_items(event, buyer_user_id, request_data)
-        gross = sum(item["unit_price_pence"] * item["quantity"] for item in items)
-        ondeen_fee = sum(item["fee_per_unit_pence"] * item["quantity"] for item in items)
-        if gross <= ondeen_fee:
-            raise ServiceError("Ticket price is too low for payment processing")
-        if gross > PaymentService.MAX_PAYMENT_AMOUNT_PENCE:
-            raise ServiceError("Payment amount exceeds the supported limit")
 
         supplied_key = str(request_data.get("idempotency_key") or "").strip()
         idempotency_key = supplied_key[:255] if supplied_key else f"booking-{uuid.uuid4()}"
         guest_data = dict(guest or {})
         recovery_token = secrets.token_urlsafe(32) if guest_data else None
+        # Look the key up before validating availability: a retry of an order
+        # that already took the last ticket must get that order back, not an error.
         existing = PaymentOrder.query.filter_by(idempotency_key=idempotency_key).first()
         if existing:
             same_guest = (
@@ -423,11 +444,11 @@ class PaymentService:
                 and existing.guest_mobile_number == guest_data.get("mobile_number")
             ) if guest_data else not existing.guest_email
             if (
-                existing.buyer_user_id != buyer_user_id
+                int(existing.buyer_user_id) != buyer_user_id
                 or existing.event_id != event.id
                 or not same_guest
                 or PaymentService._existing_selection_signature(existing)
-                != PaymentService._selection_signature(items)
+                != PaymentService._requested_selection_signature(request_data)
             ):
                 raise ServiceError("Idempotency key is already in use")
             PaymentService._store_guest_recovery_token(existing, recovery_token)
@@ -455,6 +476,15 @@ class PaymentService:
             if recovery_token:
                 payload["recovery_token"] = recovery_token
             return payload
+
+        PaymentService.require_paid_listing_ready(event.user_id)
+        items = PaymentService._validate_items(event, buyer_user_id, request_data)
+        gross = sum(item["unit_price_pence"] * item["quantity"] for item in items)
+        ondeen_fee = sum(item["fee_per_unit_pence"] * item["quantity"] for item in items)
+        if gross <= ondeen_fee:
+            raise ServiceError("Ticket price is too low for payment processing")
+        if gross > PaymentService.MAX_PAYMENT_AMOUNT_PENCE:
+            raise ServiceError("Payment amount exceeds the supported limit")
 
         if recovery_token:
             request_data["guest_recovery_token_hash"] = hashlib.sha256(recovery_token.encode()).hexdigest()
@@ -1023,7 +1053,7 @@ class PaymentService:
         if supplied_key:
             existing = RefundRequest.query.filter_by(idempotency_key=supplied_key).first()
             if existing:
-                if existing.order_id != order.id or existing.requester_user_id != requester_user_id:
+                if existing.order_id != order.id or str(existing.requester_user_id) != str(requester_user_id):
                     raise ServiceError("Idempotency key is already in use")
                 return PaymentService.refund_payload(existing)
         already_refunded = db.session.query(func.coalesce(func.sum(RefundRequest.refunded_amount_pence), 0)).filter(

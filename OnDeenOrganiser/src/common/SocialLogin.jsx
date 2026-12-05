@@ -14,9 +14,12 @@ import SocialButton from '../components/socialButton';
 import { widthScale, heightScale, fontScale } from '../helpers/scale';
 import { useToast } from '../context/ToastContext';
 import { useDispatch, useSelector } from 'react-redux';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { handleGoogleLogin } from '../screens/signupEmailScreen/checkGoogleLogin';
-import { GOOGLESIGNINWEBCLIENTID } from '../helpers/Constant';
+import { handleAppleLogin } from '../screens/signupEmailScreen/checkAppleLogin';
+import { isGoogleSignInConfigured } from '../helpers/socialAuthConfig';
+
+// Load the native module only on builds that can use it.
+const getGoogleSignin = () => require('@react-native-google-signin/google-signin').GoogleSignin;
 
 const SocialLogin = () => {
     const navigation = useNavigation();
@@ -33,15 +36,18 @@ const SocialLogin = () => {
     const isSignupEmail = route.name === 'SignupEmailScreen';
     const isSignup = route.name === 'Signup';
     const isAndroid = Platform.OS === 'android';
-    const googleConfigured = Boolean(GOOGLESIGNINWEBCLIENTID);
+    const googleConfigured = isGoogleSignInConfigured();
     const handleGooglePress = () => {
         handleGoogleLogin({
             dispatch,
             navigation,
-            GoogleSignin,
+            GoogleSignin: getGoogleSignin(),
             showToast,
             authToken,
         });
+    };
+    const handleApplePress = () => {
+        handleAppleLogin({ dispatch, navigation, showToast, authToken });
     };
 
     return (
@@ -77,7 +83,7 @@ const SocialLogin = () => {
                         )}
                         {!isAndroid && (
                             <SocialButton
-                                onPress={() => {}}
+                                onPress={handleApplePress}
                                 title="Continue with Apple"
                                 iconName={'apple'}
                                 iconColor="#000"

@@ -80,15 +80,12 @@ class CustomerService:
     @handle_service_errors
     def register(request_data, session_id):
         # Never link a Google or Apple account from an ID the client merely claims.
-        provider = str(request_data.get('provider') or '').strip().lower()
-        if provider in ('google', 'google2'):
-            id_info = SocialService.verify_google_token(request_data.get('access_token'))
-            request_data['provider'] = 'google'
-            request_data['social_id'] = id_info['sub']
-        elif provider == 'apple':
-            id_info = SocialService.verify_apple_id_token(request_data.get('access_token'))
-            request_data['provider'] = 'apple'
-            request_data['social_id'] = id_info['sub']
+        provider = SocialService.normalize_provider(request_data.get('provider'))
+        if provider:
+            token = request_data.get('access_token') or request_data.get('social_access_token')
+            identity = SocialService.verify_registration_identity(provider, token, 2)
+            request_data['provider'] = provider
+            request_data['social_id'] = identity['sub']
 
         # Step 1: Validate email if provided
         if 'email_id' in request_data and request_data['email_id']:
@@ -178,6 +175,14 @@ class CustomerService:
                 request_data['country_code']
             ):
                 raise ServiceError('invalid_otp')
+        elif not user.has_recent_verified_contact(
+            CustomerService.role_type,
+            mobile_number=request_data.get('mobile_number'),
+            country_code=request_data.get('country_code'),
+            email_id=request_data.get('email_id'),
+        ):
+            # Without this, anyone could register any phone or email unverified.
+            raise ServiceError('Please verify your mobile number or email before registering')
 
         return user_id
 

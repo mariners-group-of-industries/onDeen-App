@@ -2,6 +2,7 @@ from flask import request
 from . import user_bp
 from app.services.customer.customer import CustomerService
 from app.services.customer.social import SocialService
+from app.utils.custom_exception import ServiceError
 from app.utils.auth_decorators import auth_login_middleware
 from app.utils.validators import validate_user_data,validate_login_send_otp_data,validate_login_verify_otp_data
 from app.utils.response_decorators import handle_service_errors, handle_service_success
@@ -254,6 +255,8 @@ def register_social():
         response_data = SocialService.google_user_profile(request_data.get('access_token'), 'google')
     elif provider == 'apple':
         response_data = SocialService.apple_user_profile(request_data.get('access_token'), provider)
+    else:
+        raise ServiceError('Unsupported social provider')
 
     return response_data
 

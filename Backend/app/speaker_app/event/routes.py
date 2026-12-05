@@ -77,7 +77,7 @@ def participant_list(session_id):
 @handle_service_success
 def participant_attendance(session_id):
     request_data = request.get_json()
-    response_data = EventService.participant_attendance(request_data)
+    response_data = EventService.participant_attendance(request_data, session_id)
     return response_data
     
     
@@ -89,7 +89,7 @@ def participant_attendance(session_id):
 @handle_service_success
 def get_participant_attendance_list(session_id=None):
     request_data = request.get_json()
-    response_data = EventService.get_participant_attendance_list(request_data)
+    response_data = EventService.get_participant_attendance_list(request_data, session_id)
     return response_data
 
 

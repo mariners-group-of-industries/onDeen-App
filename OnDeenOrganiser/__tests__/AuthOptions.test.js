@@ -21,11 +21,34 @@ describe('organiser authentication options', () => {
     const google = read('src/screens/signupEmailScreen/checkGoogleLogin.js');
     const constant = read('src/helpers/Constant.tsx');
 
-    expect(constant).toContain("GOOGLESIGNINWEBCLIENTID = ''");
+    expect(constant).not.toContain('GOOGLESIGNINWEBCLIENTID');
     expect(google).toContain("code = 'NOT_CONFIGURED'");
     expect(google).not.toContain('google2');
     expect(google).toContain('userInfo?.data?.idToken');
     expect(google).not.toContain('GoogleSignin.configure({});');
+  });
+
+  it('treats placeholder Google client IDs as not configured', () => {
+    const config = require('../src/helpers/socialAuthConfig');
+    expect(config.isRealGoogleClientId(config.GOOGLE_WEB_CLIENT_ID)).toBe(false);
+    expect(config.getGoogleSignInConfig('android')).toBeNull();
+    expect(config.getGoogleSignInConfig('ios')).toBeNull();
+    expect(config.isRealGoogleClientId('123-abc.apps.googleusercontent.com')).toBe(true);
+  });
+
+  it('wires Sign in with Apple to the verified-token flow', () => {
+    const social = read('src/common/SocialLogin.jsx');
+    const emailSignup = read('src/screens/signupEmailScreen/index.jsx');
+    const apple = read('src/screens/signupEmailScreen/checkAppleLogin.js');
+    const entitlements = read('ios/OnDeenOrganiser/OnDeenOrganiser.entitlements');
+
+    expect(social).toContain('onPress={handleApplePress}');
+    expect(social).not.toContain('onPress={() => {}}');
+    expect(emailSignup).toContain('handleAppleLogin(');
+    expect(apple).toContain("provider: 'apple'");
+    expect(apple).toContain('access_token: credential.identityToken');
+    expect(apple).toContain('socialUser.social_access_token || credential.identityToken');
+    expect(entitlements).toContain('com.apple.developer.applesignin');
   });
 
   it('keeps extra label-to-input spacing on the password login form', () => {

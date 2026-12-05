@@ -19,7 +19,7 @@ import { useStripe } from '@stripe/stripe-react-native';
 import { fontFamilies } from '../../../assets/fonts/fonts';
 import Toast from '../../components/toastMessage';
 import { logout, setIsSkippedLogin, setLoginState } from '../../redux/slices/loginSlice';
-import { guestBookingAPI, PaymentStatusUpdate, publicEventbyIdAPI } from '../../redux/callapis/CommonService';
+import { guestBookingAPI, PaymentStatusUpdate, publicEventbyIdAPI, waitForConfirmedPaymentOrder } from '../../redux/callapis/CommonService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ITS_LIVE } from '../../helpers/Constant';
 
@@ -230,11 +230,10 @@ const GuestBookingScreen = ({ navigation, route }) => {
     }
 
     // Confirm server-side so the native client never decides payment status.
-    const response = await PaymentStatusUpdate({
+    const result = await waitForConfirmedPaymentOrder({
       payment_order_key: paymentOrderKey,
       recovery_token: bookingData.recovery_token,
     });
-    const result = response?.response || response;
     if (result?.confirmed) {
       await AsyncStorage.removeItem(PENDING_GUEST_PAYMENT_KEY);
       return result;
